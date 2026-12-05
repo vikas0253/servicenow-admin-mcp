@@ -2,11 +2,11 @@
 
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 
 from ..client import ServiceNowClient, ServiceNowError, safe_value
 from ..config import Settings
-from ._common import done, needs_confirmation
+from ._common import ConfirmationToken, done, require_approval
 
 FIELDS = ["sys_id", "name", "value", "type", "description"]
 SECRET_TYPES = {"password", "password2"}
@@ -47,14 +47,23 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         return
 
     @mcp.tool()
-    async def set_system_property(name: str, value: str, confirm: bool = False) -> dict[str, Any]:
-        """Change the value of an existing system property. It does not create new ones."""
+    async def set_system_property(
+        name: str,
+        value: str,
+        confirmation_token: ConfirmationToken = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Change the value of an existing system property. It does not create new ones.
+        Needs approval."""
         prop = await find(name)
         if str(prop.get("type", "")).lower() in SECRET_TYPES:
             raise ValueError("Password-type properties must be changed in the ServiceNow UI")
-        if not confirm:
-            return needs_confirmation(
-                "set_system_property", {"name": name, "current": prop["value"], "new": value}
-            )
+        # The key includes the new value, so a token can't be reused for a different value.
+        blocked = await require_approval(
+            ctx, "set_system_property", f"{prop['sys_id']}={value}",
+            {"name": name, "current": prop["value"], "new": value}, confirmation_token,
+        )
+        if blocked:
+            return blocked
         await sn.update("sys_properties", prop["sys_id"], {"value": value})
         return done("set_system_property", {"name": name, "old": prop["value"], "new": value})

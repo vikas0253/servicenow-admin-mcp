@@ -2,12 +2,12 @@
 
 from typing import Annotated, Any, Literal
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 
 from ..client import ServiceNowClient
 from ..config import Settings
-from ._common import done, needs_confirmation
+from ._common import ConfirmationToken, done, require_approval
 
 FIELDS = [
     "sys_id", "name", "state", "application", "description",
@@ -57,10 +57,17 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         return done("create_update_set", {"sys_id": created.get("sys_id"), "name": name})
 
     @mcp.tool()
-    async def complete_update_set(update_set: UpdateSetRef, confirm: bool = False) -> dict[str, Any]:
-        """Mark an update set complete so it can be exported or retrieved by another instance."""
+    async def complete_update_set(
+        update_set: UpdateSetRef,
+        confirmation_token: ConfirmationToken = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Mark an update set complete so it can be exported or retrieved by another instance.
+        Needs approval."""
         sid = await set_id(update_set)
-        if not confirm:
-            return needs_confirmation("complete_update_set", await sn.get("sys_update_set", sid, fields=FIELDS))
+        current = await sn.get("sys_update_set", sid, fields=FIELDS)
+        blocked = await require_approval(ctx, "complete_update_set", sid, current, confirmation_token)
+        if blocked:
+            return blocked
         await sn.update("sys_update_set", sid, {"state": "complete"})
         return done("complete_update_set", {"sys_id": sid, "state": "complete"})

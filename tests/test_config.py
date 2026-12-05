@@ -35,6 +35,8 @@ def test_custom_tables():
     [
         {},
         {"SERVICENOW_INSTANCE_URL": "dev00000.service-now.com"},
+        {**BASE, "SERVICENOW_INSTANCE_URL": "http://dev00000.service-now.com"},  # plain HTTP
+        {**BASE, "SERVICENOW_INSTANCE_URL": "ftp://dev00000.service-now.com"},
         {"SERVICENOW_INSTANCE_URL": "https://x.service-now.com"},  # basic without creds
         {**BASE, "SERVICENOW_AUTH_TYPE": "oauth"},  # oauth without client id
         {**BASE, "SERVICENOW_AUTH_TYPE": "kerberos"},
@@ -43,3 +45,8 @@ def test_custom_tables():
 def test_invalid_config(env):
     with pytest.raises(ConfigError):
         Settings.from_env(env)
+
+
+@pytest.mark.parametrize("url", ["http://localhost:8080", "http://127.0.0.1"])
+def test_plain_http_allowed_only_for_localhost(url):
+    assert Settings.from_env({**BASE, "SERVICENOW_INSTANCE_URL": url}).instance_url == url

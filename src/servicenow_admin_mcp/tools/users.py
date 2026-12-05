@@ -2,12 +2,12 @@
 
 from typing import Annotated, Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 
 from ..client import ServiceNowClient, safe_value
 from ..config import Settings
-from ._common import done, needs_confirmation
+from ._common import ConfirmationToken, done, require_approval
 
 USER_FIELDS = [
     "sys_id",
@@ -103,11 +103,16 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         return done("update_user", {"sys_id": sys_id, **{k: updated.get(k) for k in fields}})
 
     @mcp.tool()
-    async def deactivate_user(user: UserRef, confirm: bool = False) -> dict[str, Any]:
-        """Deactivate and lock out a user so they can no longer sign in."""
+    async def deactivate_user(
+        user: UserRef,
+        confirmation_token: ConfirmationToken = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Deactivate and lock out a user so they can no longer sign in. Needs approval."""
         sys_id = await sn.resolve("sys_user", user, USER_KEYS)
-        if not confirm:
-            current = await sn.get("sys_user", sys_id, fields=USER_FIELDS)
-            return needs_confirmation("deactivate_user", current)
+        current = await sn.get("sys_user", sys_id, fields=USER_FIELDS)
+        blocked = await require_approval(ctx, "deactivate_user", sys_id, current, confirmation_token)
+        if blocked:
+            return blocked
         await sn.update("sys_user", sys_id, {"active": "false", "locked_out": "true"})
         return done("deactivate_user", {"sys_id": sys_id, "active": False, "locked_out": True})

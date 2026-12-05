@@ -5,8 +5,11 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 AUTH_TYPES = ("basic", "oauth", "api_key")
+# Plain http:// is only accepted for these hosts (local mocks and tests).
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 # Tables the generic table tools may touch when ALLOWED_TABLES is not set.
 DEFAULT_ALLOWED_TABLES = frozenset(
@@ -57,8 +60,14 @@ class Settings:
     timeout: float = 30.0
 
     def __post_init__(self) -> None:
-        if not self.instance_url.startswith(("https://", "http://")):
-            raise ConfigError("SERVICENOW_INSTANCE_URL must start with https://")
+        url = urlparse(self.instance_url)
+        secure = url.scheme == "https" and bool(url.hostname)
+        local = url.scheme == "http" and url.hostname in LOCAL_HOSTS
+        if not (secure or local):
+            raise ConfigError(
+                "SERVICENOW_INSTANCE_URL must start with https:// "
+                "(http:// is only allowed for localhost)"
+            )
         if self.auth_type not in AUTH_TYPES:
             raise ConfigError(f"SERVICENOW_AUTH_TYPE must be one of {', '.join(AUTH_TYPES)}")
         if self.auth_type == "basic" and not (self.username and self.password):

@@ -1,6 +1,9 @@
 import asyncio
 
 import pytest
+from mcp.server.elicitation import AcceptedElicitation, CancelledElicitation
+
+from servicenow_admin_mcp.tools._common import ConfirmationError, ConfirmationStore
 
 from .conftest import tool_fn, tool_names
 
@@ -35,19 +38,97 @@ def test_query_table_enforces_allowlist(make_server, fake):
     assert fake.requests == []
 
 
-def test_delete_needs_confirmation(make_server, fake):
-    fake.add("GET", f"/api/now/table/incident/{REC_ID}", {"result": {"number": "INC1"}})
-    fake.add("DELETE", f"/api/now/table/incident/{REC_ID}", status=204)
+def _delete_setup(make_server, fake, *sys_ids):
+    for sys_id in sys_ids or (REC_ID,):
+        fake.add("GET", f"/api/now/table/incident/{sys_id}", {"result": {"number": "INC1"}})
+        fake.add("DELETE", f"/api/now/table/incident/{sys_id}", status=204)
     mcp, _ = make_server()
-    delete = tool_fn(mcp, "delete_record")
+    return tool_fn(mcp, "delete_record")
+
+
+def test_delete_needs_a_confirmation_token(make_server, fake):
+    delete = _delete_setup(make_server, fake)
 
     first = asyncio.run(delete(table="incident", sys_id=REC_ID))
     assert first["status"] == "confirmation_required"
+    assert first["confirmation_token"]
     assert fake.sent("DELETE") == []
 
-    second = asyncio.run(delete(table="incident", sys_id=REC_ID, confirm=True))
+    second = asyncio.run(
+        delete(table="incident", sys_id=REC_ID, confirmation_token=first["confirmation_token"])
+    )
     assert second["status"] == "ok"
     assert len(fake.sent("DELETE")) == 1
+
+
+def test_confirmation_token_works_only_once(make_server, fake):
+    delete = _delete_setup(make_server, fake)
+    token = asyncio.run(delete(table="incident", sys_id=REC_ID))["confirmation_token"]
+    asyncio.run(delete(table="incident", sys_id=REC_ID, confirmation_token=token))
+    with pytest.raises(ConfirmationError, match="already used"):
+        asyncio.run(delete(table="incident", sys_id=REC_ID, confirmation_token=token))
+    assert len(fake.sent("DELETE")) == 1
+
+
+def test_confirmation_token_is_tied_to_one_record(make_server, fake):
+    other = "4" * 32
+    delete = _delete_setup(make_server, fake, REC_ID, other)
+    token = asyncio.run(delete(table="incident", sys_id=REC_ID))["confirmation_token"]
+    with pytest.raises(ConfirmationError, match="different change"):
+        asyncio.run(delete(table="incident", sys_id=other, confirmation_token=token))
+    assert fake.sent("DELETE") == []
+
+
+def test_made_up_token_is_rejected(make_server, fake):
+    delete = _delete_setup(make_server, fake)
+    with pytest.raises(ConfirmationError):
+        asyncio.run(delete(table="incident", sys_id=REC_ID, confirmation_token="guess"))
+    assert fake.sent("DELETE") == []
+
+
+def test_confirmation_token_expires():
+    now = [1000.0]
+    store = ConfirmationStore(ttl=300, clock=lambda: now[0])
+    token = store.issue("delete_record", "incident:x")
+    now[0] += 301
+    with pytest.raises(ConfirmationError, match="expired"):
+        store.consume(token, "delete_record", "incident:x")
+
+
+class FakeContext:
+    """Stands in for the MCP Context of a client that supports elicitation."""
+
+    def __init__(self, approve: bool | None) -> None:
+        self.approve = approve  # None means the user cancelled
+        self.messages: list[str] = []
+        self.session = self
+
+    def check_client_capability(self, capability) -> bool:
+        return True
+
+    async def elicit(self, message, schema):
+        self.messages.append(message)
+        if self.approve is None:
+            return CancelledElicitation()
+        return AcceptedElicitation(data=schema(approve=self.approve))
+
+
+def test_elicitation_approval_lets_change_through(make_server, fake):
+    delete = _delete_setup(make_server, fake)
+    ctx = FakeContext(approve=True)
+    result = asyncio.run(delete(table="incident", sys_id=REC_ID, ctx=ctx))
+    assert result["status"] == "ok"
+    assert "delete_record" in ctx.messages[0] and "INC1" in ctx.messages[0]
+    assert len(fake.sent("DELETE")) == 1
+
+
+@pytest.mark.parametrize("approve", [False, None])
+def test_elicitation_decline_or_cancel_blocks_change(make_server, fake, approve):
+    delete = _delete_setup(make_server, fake)
+    result = asyncio.run(delete(table="incident", sys_id=REC_ID, ctx=FakeContext(approve)))
+    assert result["status"] == "not_approved"
+    assert "confirmation_token" not in result
+    assert fake.sent("DELETE") == []
 
 
 def test_assign_role_posts_assignment(make_server, fake):
@@ -100,4 +181,19 @@ def test_set_property_shows_old_and_new_before_changing(make_server, fake):
     )
     assert result["status"] == "confirmation_required"
     assert result["target"] == {"name": "glide.ui.session_timeout", "current": "30", "new": "60"}
+    assert fake.sent("PATCH") == []
+
+
+def test_property_token_cannot_be_reused_for_another_value(make_server, fake):
+    fake.add(
+        "GET", "/api/now/table/sys_properties",
+        {"result": [{"sys_id": REC_ID, "name": "glide.ui.session_timeout", "value": "30", "type": "integer"}]},
+    )
+    mcp, _ = make_server()
+    set_prop = tool_fn(mcp, "set_system_property")
+    token = asyncio.run(set_prop(name="glide.ui.session_timeout", value="60"))["confirmation_token"]
+    with pytest.raises(ConfirmationError, match="different change"):
+        asyncio.run(
+            set_prop(name="glide.ui.session_timeout", value="99999", confirmation_token=token)
+        )
     assert fake.sent("PATCH") == []

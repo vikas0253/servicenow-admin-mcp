@@ -2,12 +2,12 @@
 
 from typing import Annotated, Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 
 from ..client import ServiceNowClient
 from ..config import Settings
-from ._common import done, needs_confirmation
+from ._common import ConfirmationToken, done, require_approval
 
 Query = Annotated[
     str,
@@ -72,10 +72,19 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         return done("update_record", {"table": table, "sys_id": sys_id, "fields": sorted(data)})
 
     @mcp.tool()
-    async def delete_record(table: str, sys_id: str, confirm: bool = False) -> dict[str, Any]:
-        """Delete a record from an allowed table. This cannot be undone."""
+    async def delete_record(
+        table: str,
+        sys_id: str,
+        confirmation_token: ConfirmationToken = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Delete a record from an allowed table. This cannot be undone. Needs approval."""
         allowed(table)
-        if not confirm:
-            return needs_confirmation("delete_record", await sn.get(table, sys_id))
+        current = await sn.get(table, sys_id)
+        blocked = await require_approval(
+            ctx, "delete_record", f"{table}:{sys_id}", current, confirmation_token
+        )
+        if blocked:
+            return blocked
         await sn.delete(table, sys_id)
         return done("delete_record", {"table": table, "sys_id": sys_id})

@@ -2,12 +2,12 @@
 
 from typing import Annotated, Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 
 from ..client import ServiceNowClient, safe_value
 from ..config import Settings
-from ._common import done, needs_confirmation
+from ._common import ConfirmationToken, done, require_approval
 from .users import USER_KEYS, UserRef
 
 RoleRef = Annotated[str, Field(description="Role name (e.g. 'itil') or sys_id")]
@@ -83,9 +83,14 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         return done("assign_role_to_user", {"sys_id": created.get("sys_id"), "user": uid, "role": rid})
 
     @mcp.tool()
-    async def remove_role_from_user(user: UserRef, role: RoleRef, confirm: bool = False) -> dict[str, Any]:
+    async def remove_role_from_user(
+        user: UserRef,
+        role: RoleRef,
+        confirmation_token: ConfirmationToken = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
         """Remove a role the user was given directly. Roles inherited from a group
-        must be removed by taking the user out of that group."""
+        must be removed by taking the user out of that group. Needs approval."""
         uid, rid = await user_id(user), await role_id(role)
         rows = await sn.query(
             "sys_user_has_role", f"user={uid}^role={rid}^inherited=false",
@@ -97,8 +102,12 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
                 "message": "The user has no direct assignment of this role. "
                 "If they still have it, it is inherited; use list_user_roles to see from where.",
             }
-        if not confirm:
-            return needs_confirmation("remove_role_from_user", {"user": user, "role": role})
+        blocked = await require_approval(
+            ctx, "remove_role_from_user", f"{uid}:{rid}", {"user": user, "role": role},
+            confirmation_token,
+        )
+        if blocked:
+            return blocked
         await sn.delete("sys_user_has_role", rows[0]["sys_id"])
         return done("remove_role_from_user", {"user": uid, "role": rid})
 
@@ -116,8 +125,13 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         return done("add_user_to_group", {"sys_id": created.get("sys_id"), "user": uid, "group": gid})
 
     @mcp.tool()
-    async def remove_user_from_group(user: UserRef, group: GroupRef, confirm: bool = False) -> dict[str, Any]:
-        """Remove a user from a group. They lose the roles inherited from it."""
+    async def remove_user_from_group(
+        user: UserRef,
+        group: GroupRef,
+        confirmation_token: ConfirmationToken = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Remove a user from a group. They lose the roles inherited from it. Needs approval."""
         uid, gid = await user_id(user), await group_id(group)
         rows = await sn.query(
             "sys_user_grmember", f"user={uid}^group={gid}", fields=["sys_id"], limit=1,
@@ -125,7 +139,11 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         )
         if not rows:
             return {"status": "not_found", "message": "The user is not a member of this group."}
-        if not confirm:
-            return needs_confirmation("remove_user_from_group", {"user": user, "group": group})
+        blocked = await require_approval(
+            ctx, "remove_user_from_group", f"{uid}:{gid}", {"user": user, "group": group},
+            confirmation_token,
+        )
+        if blocked:
+            return blocked
         await sn.delete("sys_user_grmember", rows[0]["sys_id"])
         return done("remove_user_from_group", {"user": uid, "group": gid})
