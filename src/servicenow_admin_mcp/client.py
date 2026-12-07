@@ -75,6 +75,14 @@ class ServiceNowClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
+    def reset_session(self) -> None:
+        """Drop the ServiceNow session cookie so the next request starts a new session.
+
+        Needed after changing user preferences such as the current update set, which
+        ServiceNow reads when a session starts.
+        """
+        self._http.cookies.clear()
+
     # ---- auth -----------------------------------------------------------
 
     async def _fetch_token(self) -> None:

@@ -54,10 +54,16 @@ class Settings:
     client_id: str | None = None
     client_secret: str | None = None
     api_key: str | None = None
-    read_only: bool = True
+    # Which groups of tools are registered (see tools/_common.py: TOOL_KINDS).
+    read_enabled: bool = True
+    write_enabled: bool = False
+    delete_enabled: bool = False
     # None means every table is allowed.
     allowed_tables: frozenset[str] | None = DEFAULT_ALLOWED_TABLES
     timeout: float = 30.0
+    # Developer tools (scripts, client scripts, UI actions/policies, ATF, flows).
+    enable_dev_tools: bool = False
+    allow_dev_tools_on_production: bool = False
 
     def __post_init__(self) -> None:
         url = urlparse(self.instance_url)
@@ -67,6 +73,10 @@ class Settings:
             raise ConfigError(
                 "SERVICENOW_INSTANCE_URL must start with https:// "
                 "(http:// is only allowed for localhost)"
+            )
+        if not (self.read_enabled or self.write_enabled or self.delete_enabled):
+            raise ConfigError(
+                "READ_ENABLE, WRITE_ENABLE and DELETE_ENABLE are all false; enable at least one"
             )
         if self.auth_type not in AUTH_TYPES:
             raise ConfigError(f"SERVICENOW_AUTH_TYPE must be one of {', '.join(AUTH_TYPES)}")
@@ -89,6 +99,12 @@ class Settings:
         url = (env.get("SERVICENOW_INSTANCE_URL") or "").strip().rstrip("/")
         if not url:
             raise ConfigError("SERVICENOW_INSTANCE_URL is required")
+        if env.get("READ_ONLY") is not None:
+            raise ConfigError(
+                "READ_ONLY has been replaced by READ_ENABLE, WRITE_ENABLE and DELETE_ENABLE. "
+                "Remove READ_ONLY and set those instead (READ_ONLY=true is the same as the "
+                "defaults: READ_ENABLE=true, WRITE_ENABLE=false, DELETE_ENABLE=false)."
+            )
 
         raw_tables = env.get("ALLOWED_TABLES")
         if raw_tables is None or raw_tables.strip() == "":
@@ -110,7 +126,13 @@ class Settings:
             client_id=opt("SERVICENOW_CLIENT_ID"),
             client_secret=opt("SERVICENOW_CLIENT_SECRET"),
             api_key=opt("SERVICENOW_API_KEY"),
-            read_only=_as_bool(env.get("READ_ONLY"), default=True),
+            read_enabled=_as_bool(env.get("READ_ENABLE"), default=True),
+            write_enabled=_as_bool(env.get("WRITE_ENABLE"), default=False),
+            delete_enabled=_as_bool(env.get("DELETE_ENABLE"), default=False),
             allowed_tables=allowed,
             timeout=float(env.get("SERVICENOW_TIMEOUT") or 30),
+            enable_dev_tools=_as_bool(env.get("ENABLE_DEV_TOOLS"), default=False),
+            allow_dev_tools_on_production=_as_bool(
+                env.get("ALLOW_DEV_TOOLS_ON_PRODUCTION"), default=False
+            ),
         )

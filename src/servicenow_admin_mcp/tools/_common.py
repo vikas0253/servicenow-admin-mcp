@@ -17,11 +17,15 @@ import json
 import secrets
 import time
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, TypeVar
 
-from mcp.server.fastmcp import Context
+from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ClientCapabilities, ElicitationCapability
 from pydantic import BaseModel, Field
+
+from ..config import Settings
+
+F = TypeVar("F", bound=Callable[..., Any])
 
 CONFIRMATION_TTL_SECONDS = 300
 
@@ -124,6 +128,32 @@ async def require_approval(
         "message": "Nothing was changed. Show this preview to the user. Only if they approve, "
         "call the same tool again with the same arguments and this confirmation_token.",
     }
+
+
+ToolKind = Literal["read", "write", "delete"]
+
+
+def tool_registrar(mcp: FastMCP, settings: Settings) -> Callable[[ToolKind], Callable[[F], F]]:
+    """Return a decorator factory: @tool("read" | "write" | "delete").
+
+    A tool is registered only when its kind is enabled by READ_ENABLE, WRITE_ENABLE or
+    DELETE_ENABLE. A disabled tool is never registered, so the model can't see or call it.
+    """
+    enabled = {
+        "read": settings.read_enabled,
+        "write": settings.write_enabled,
+        "delete": settings.delete_enabled,
+    }
+
+    def tool(kind: ToolKind) -> Callable[[F], F]:
+        def decorate(fn: F) -> F:
+            if enabled[kind]:
+                mcp.tool()(fn)
+            return fn
+
+        return decorate
+
+    return tool
 
 
 def done(action: str, result: Any) -> dict[str, Any]:

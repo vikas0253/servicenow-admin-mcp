@@ -6,7 +6,7 @@ from mcp.server.fastmcp import Context, FastMCP
 
 from ..client import ServiceNowClient, ServiceNowError, safe_value
 from ..config import Settings
-from ._common import ConfirmationToken, done, require_approval
+from ._common import ConfirmationToken, done, require_approval, tool_registrar
 
 FIELDS = ["sys_id", "name", "value", "type", "description"]
 SECRET_TYPES = {"password", "password2"}
@@ -19,6 +19,8 @@ def _mask(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
+    tool = tool_registrar(mcp, settings)
+
     async def find(name: str) -> dict[str, Any]:
         rows = await sn.query(
             "sys_properties", f"name={safe_value(name)}", fields=FIELDS, limit=1,
@@ -28,7 +30,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
             raise ServiceNowError(404, f"No system property named {name!r}")
         return rows[0]
 
-    @mcp.tool()
+    @tool("read")
     async def list_system_properties(search: str = "", limit: int = 50) -> list[dict[str, Any]]:
         """List system properties whose name contains `search`. Password values are hidden."""
         query = f"nameLIKE{safe_value(search)}" if search else ""
@@ -38,15 +40,12 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         )
         return [_mask(r) for r in rows]
 
-    @mcp.tool()
+    @tool("read")
     async def get_system_property(name: str) -> dict[str, Any]:
         """Get one system property by its exact name, e.g. glide.ui.session_timeout."""
         return _mask(await find(name))
 
-    if settings.read_only:
-        return
-
-    @mcp.tool()
+    @tool("write")
     async def set_system_property(
         name: str,
         value: str,

@@ -20,7 +20,8 @@ def make_settings(**overrides: Any) -> Settings:
         "auth_type": "basic",
         "username": "admin",
         "password": "secret",
-        "read_only": False,
+        "write_enabled": True,
+        "delete_enabled": True,
         "allowed_tables": frozenset({"incident", "sys_user"}),
     }
     values.update(overrides)
@@ -50,6 +51,9 @@ class FakeServiceNow:
 
     def sent(self, method: str) -> list[httpx.Request]:
         return [r for r in self.requests if r.method == method]
+
+    def sent_to(self, method: str, path: str) -> list[httpx.Request]:
+        return [r for r in self.requests if r.method == method and r.url.path == path]
 
     @staticmethod
     def body(request: httpx.Request) -> Any:

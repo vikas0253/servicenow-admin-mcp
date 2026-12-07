@@ -7,7 +7,7 @@ from pydantic import Field
 
 from ..client import ServiceNowClient, safe_value
 from ..config import Settings
-from ._common import ConfirmationToken, done, require_approval
+from ._common import ConfirmationToken, done, require_approval, tool_registrar
 from .users import USER_KEYS, UserRef
 
 RoleRef = Annotated[str, Field(description="Role name (e.g. 'itil') or sys_id")]
@@ -15,6 +15,8 @@ GroupRef = Annotated[str, Field(description="Group name or sys_id")]
 
 
 def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
+    tool = tool_registrar(mcp, settings)
+
     async def user_id(user: str) -> str:
         return await sn.resolve("sys_user", user, USER_KEYS)
 
@@ -24,7 +26,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
     async def group_id(group: str) -> str:
         return await sn.resolve("sys_user_group", group, ("name",))
 
-    @mcp.tool()
+    @tool("read")
     async def list_roles(search: str = "", limit: int = 50) -> list[dict[str, Any]]:
         """List roles, optionally filtered by name."""
         query = f"nameLIKE{safe_value(search)}" if search else ""
@@ -34,7 +36,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
             limit=limit, order_by="name",
         )
 
-    @mcp.tool()
+    @tool("read")
     async def list_user_roles(user: UserRef, include_inherited: bool = True) -> list[dict[str, Any]]:
         """List a user's roles. Inherited roles come from groups or other roles."""
         query = f"user={await user_id(user)}"
@@ -45,7 +47,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
             fields=["sys_id", "role", "inherited", "granted_by", "state"], limit=100,
         )
 
-    @mcp.tool()
+    @tool("read")
     async def list_groups(search: str = "", active_only: bool = True, limit: int = 50) -> list[dict[str, Any]]:
         """List groups, optionally filtered by name."""
         parts = ["active=true"] if active_only else []
@@ -57,7 +59,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
             limit=limit, order_by="name",
         )
 
-    @mcp.tool()
+    @tool("read")
     async def list_group_members(group: GroupRef, limit: int = 100) -> list[dict[str, Any]]:
         """List the members of a group."""
         return await sn.query(
@@ -65,10 +67,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
             fields=["sys_id", "user", "user.user_name", "user.email"], limit=limit,
         )
 
-    if settings.read_only:
-        return
-
-    @mcp.tool()
+    @tool("write")
     async def assign_role_to_user(user: UserRef, role: RoleRef) -> dict[str, Any]:
         """Give a user a role directly. Elevated roles such as security_admin
         may be refused by the instance unless the integration user is allowed."""
@@ -82,7 +81,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         created = await sn.create("sys_user_has_role", {"user": uid, "role": rid})
         return done("assign_role_to_user", {"sys_id": created.get("sys_id"), "user": uid, "role": rid})
 
-    @mcp.tool()
+    @tool("delete")
     async def remove_role_from_user(
         user: UserRef,
         role: RoleRef,
@@ -111,7 +110,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         await sn.delete("sys_user_has_role", rows[0]["sys_id"])
         return done("remove_role_from_user", {"user": uid, "role": rid})
 
-    @mcp.tool()
+    @tool("write")
     async def add_user_to_group(user: UserRef, group: GroupRef) -> dict[str, Any]:
         """Add a user to a group. The user inherits the group's roles."""
         uid, gid = await user_id(user), await group_id(group)
@@ -124,7 +123,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
         created = await sn.create("sys_user_grmember", {"user": uid, "group": gid})
         return done("add_user_to_group", {"sys_id": created.get("sys_id"), "user": uid, "group": gid})
 
-    @mcp.tool()
+    @tool("delete")
     async def remove_user_from_group(
         user: UserRef,
         group: GroupRef,

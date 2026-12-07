@@ -7,7 +7,7 @@ from pydantic import Field
 
 from ..client import ServiceNowClient, safe_value
 from ..config import Settings
-from ._common import ConfirmationToken, done, require_approval
+from ._common import ConfirmationToken, done, require_approval, tool_registrar
 
 JOB_FIELDS = [
     "sys_id", "name", "active", "run_type", "run_time", "run_period",
@@ -18,7 +18,9 @@ MAX_MESSAGE = 1000
 
 
 def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
-    @mcp.tool()
+    tool = tool_registrar(mcp, settings)
+
+    @tool("read")
     async def list_scheduled_jobs(
         search: str = "", active_only: bool = True, limit: int = 50
     ) -> list[dict[str, Any]]:
@@ -30,7 +32,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
             "sysauto_script", "^".join(parts), fields=JOB_FIELDS, limit=limit, order_by="name"
         )
 
-    @mcp.tool()
+    @tool("read")
     async def list_system_logs(
         level: Literal["error", "warning", "info", "all"] = "error",
         source: Annotated[str, Field(description="Filter by log source, e.g. 'Evaluator'")] = "",
@@ -53,10 +55,7 @@ def register(mcp: FastMCP, sn: ServiceNowClient, settings: Settings) -> None:
                 row["message"] = msg[:MAX_MESSAGE] + "…"
         return rows
 
-    if settings.read_only:
-        return
-
-    @mcp.tool()
+    @tool("write")
     async def set_scheduled_job_active(
         job: Annotated[str, Field(description="Job name or sys_id")],
         active: bool,
